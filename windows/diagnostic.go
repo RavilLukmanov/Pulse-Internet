@@ -59,9 +59,9 @@ func signal(b *bool, yes, no string) string {
 func (r Reading) line() string {
 	return fmt.Sprintf("%s   %s\nРоутер — %s  •  VPN — %s  •  DNS %d/2  •  HTTPS %d/2", r.At.Local().Format("02.01.2006 15:04:05"), labels[r.kind()], signal(r.Gateway, "отвечает", "нет ответа"), signal(r.VPN, "есть признаки", "не выявлен"), r.DNS, r.Web)
 }
-func probe(parent context.Context, r Reading) Reading {
+func probe(parent context.Context, r Reading, hosts []string) Reading {
 	client := probeClient()
-	for _, host := range []string{"example.com", "www.apple.com"} {
+	for _, host := range hosts {
 		ctx, cancel := context.WithTimeout(parent, 4*time.Second)
 		ips, err := net.DefaultResolver.LookupHost(ctx, host)
 		cancel()
