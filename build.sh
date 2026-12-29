@@ -16,6 +16,6 @@ cat > "$d/Info.plist" <<'PLIST'
 <key>LSMinimumSystemVersion</key><string>13.0</string>
 </dict></plist>
 PLIST
-swiftc -parse-as-library -target arm64-apple-macosx13.0 -O Pulse.swift Diagnosis.swift History.swift -o "$d/MacOS/PulseInternet"
+swiftc -parse-as-library -target arm64-apple-macosx13.0 -O Pulse.swift Probes.swift Diagnosis.swift History.swift -o "$d/MacOS/PulseInternet"
 codesign --force --sign - "$d/.."
 codesign --verify --strict "$d/.."
