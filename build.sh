@@ -2,7 +2,8 @@
 set -eu
 cd "$(dirname "$0")"
 d="dist/Pulse Internet.app/Contents"
-mkdir -p "$d/MacOS"
+mkdir -p "$d/MacOS" "$d/Resources"
+cp windows/cases.json "$d/Resources/"
 cat > "$d/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <plist version="1.0"><dict>
@@ -15,6 +16,6 @@ cat > "$d/Info.plist" <<'PLIST'
 <key>LSMinimumSystemVersion</key><string>13.0</string>
 </dict></plist>
 PLIST
-swiftc -parse-as-library -target arm64-apple-macosx13.0 -O Pulse.swift History.swift -o "$d/MacOS/PulseInternet"
+swiftc -parse-as-library -target arm64-apple-macosx13.0 -O Pulse.swift Diagnosis.swift History.swift -o "$d/MacOS/PulseInternet"
 codesign --force --sign - "$d/.."
 codesign --verify --strict "$d/.."

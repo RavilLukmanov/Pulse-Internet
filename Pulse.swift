@@ -40,46 +40,6 @@ func tunnel(_ name: String) -> Bool {
     name.range(of: #"^(utun|tun|tap|ppp|ipsec)[0-9]+$"#, options: .regularExpression) != nil
 }
 
-enum State: String {
-    case ok = "Оба сайта доступны"
-    case partial = "Доступен один из двух сайтов"
-    case local = "Возможен сбой Wi-Fi или роутера"
-    case dns = "Не удалось получить адреса сайтов"
-    case vpn = "Возможен сбой VPN"
-    case wan = "Возможен сбой у провайдера"
-    case unknown = "Сайты не отвечают"
-    var advice: String {
-        switch self {
-        case .ok: return "Если отдельный сайт не открывается, проверьте его на другом устройстве."
-        case .partial: return "Причина может быть на стороне одного сайта или в фильтрации трафика."
-        case .local: return "Проверьте связь на другом устройстве. Роутер может просто блокировать ping."
-        case .dns: return "Возможны сбой DNS или общий обрыв. Сравните с другим устройством."
-        case .vpn: return "Проверьте статус VPN. Туннель сам по себе не доказывает причину сбоя."
-        case .wan: return "Роутер отвечает. Проверьте индикатор WAN. Фильтрация тоже возможна."
-        case .unknown: return "Нет надёжных данных о роутере. Сравните с другим устройством."
-        }
-    }
-}
-
-struct Reading: Equatable, Codable {
-    let router: Bool?
-    let dns, web: Int
-    let vpn: Bool?
-    var wifi: Bool? = nil
-    var state: State {
-        if web > 0 { return web == 2 ? .ok : .partial }
-        if router == false { return .local }
-        if dns == 0 { return .dns }
-        if vpn == true { return .vpn }
-        return router == true && vpn != nil ? .wan : .unknown
-    }
-    var details: String {
-        let link = router.map { $0 ? "отвечает" : "нет ответа" } ?? "нет данных"
-        let radio = wifi.map { $0 ? "вкл." : "выкл." } ?? "нет данных"
-        return "Wi-Fi · \(radio)    Роутер · \(link)     DNS · \(dns)/2     HTTPS · \(web)/2     VPN · \(vpn.map { $0 ? "есть признаки" : "не выявлен" } ?? "нет данных")"
-    }
-}
-
 func probe() -> Reading {
     let path = route("default")
     let local = localPath(path)
@@ -254,9 +214,10 @@ struct Dashboard: View {
 @main struct PulseApp: App {
     init() {
         if CommandLine.arguments.contains("--test") {
-            precondition(samples.map(\.state) == [.ok,.local,.dns,.wan,.vpn,.unknown,.partial])
+            precondition(samples.map(\.state) == [.ok,.local,.dns,.wan,.unknown,.unknown,.partial])
             precondition(tunnel("utun2") && !tunnel("en0"))
             if CommandLine.arguments.contains("--isolated") { try! historyTests() }
+            try! verifyCases()
             print("Synthetic OK")
             exit(0)
         }
