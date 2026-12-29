@@ -32,6 +32,7 @@ struct Dashboard: View {
     @Stored private var demo = false
     @Stored private var busy = false
     @Stored private var seconds = 60
+    @Stored private var csv = false
     @Stored private var copied = false
     @Stored private var preview = false
     @Stored private var report = ""
@@ -136,6 +137,7 @@ struct Dashboard: View {
                 }
                 Spacer()
                 Button("Отчёт…") {
+                    csv = false
                     copied = false
                     report = (demo ? "ДЕМО" : "Pulse Internet") + " • последние события · оценка приблизительная\n" + history.evidence
                     preview = true
@@ -169,19 +171,21 @@ struct Dashboard: View {
         .sheet(isPresented: $preview) {
             VStack(alignment: .leading) {
                 Text("Проверьте время и выводы перед сохранением").font(.headline)
-                ScrollView { Text(report).textSelection(.enabled) }
+                Toggle("CSV за все сохранённые дни (UTC)", isOn: $csv)
+                    .onChange(of: csv) { _ in copied = false }
+                ScrollView { Text(csv ? history.csv : report).textSelection(.enabled) }
                 HStack {
                     Button(copied ? "Скопировано" : "Скопировать") {
                         NSPasteboard.general.clearContents()
-                        copied = NSPasteboard.general.setString(report, forType: .string)
+                        copied = NSPasteboard.general.setString(csv ? history.csv : report, forType: .string)
                     }
                     Button("Закрыть") { preview = false }
-                    Button("Сохранить TXT…") {
+                    Button(csv ? "Сохранить CSV…" : "Сохранить TXT…") {
                         let panel = NSSavePanel()
-                        panel.allowedContentTypes = [.plainText]
-                        panel.nameFieldStringValue = "Pulse.txt"
+                        panel.allowedContentTypes = csv ? [.commaSeparatedText] : [.plainText]
+                        panel.nameFieldStringValue = csv ? (demo ? "Demo.csv" : "Pulse.csv") : "Pulse.txt"
                         if panel.runModal() == .OK, let url = panel.url {
-                            do { try report.write(to: url, atomically: true, encoding: .utf8); preview = false }
+                            do { try (csv ? history.csv : report).write(to: url, atomically: true, encoding: .utf8); preview = false }
                             catch { failed = true }
                         }
                     }
@@ -199,6 +203,7 @@ struct Dashboard: View {
             if CommandLine.arguments.contains("--isolated") { try! historyTests() }
             try! verifyCases()
             timingTests()
+            dailyTests()
             print("Synthetic OK")
             exit(0)
         }

@@ -64,3 +64,15 @@ func TestFreshTLS(t *testing.T) {
 		t.Fatal("TLS connection reused")
 	}
 }
+
+func TestDaily(t *testing.T) {
+	no := false
+	rows := update(nil, Reading{At: time.Unix(86390, 0), Gateway: &no}, false)
+	rows = update(rows, Reading{At: time.Unix(86410, 0), DNS: 2}, false)
+	rows = update(rows, Reading{At: time.Unix(86420, 0), Web: 2}, false)
+	rows = update(rows, Reading{At: time.Unix(86500, 0), DNS: 2}, true)
+	out := daily(rows)
+	if !strings.Contains(out, "1970-01-01,1,10,1,1,1,0") || !strings.Contains(out, "1970-01-02,1,10,2,0,0,1") {
+		t.Fatal(out)
+	}
+}
