@@ -1,0 +1,15 @@
+__pycache__/
+.spannercg/
+*.sqlite*
+*.log
+dist/
+*.exe
+*.dmg
+*.zip
+*.app/
+*.pem
+*.key
+.env*
+.DS_Store
+events.json
+checks.json
