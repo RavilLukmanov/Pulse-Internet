@@ -59,9 +59,9 @@ func signal(b *bool, yes, no string) string {
 func (r Reading) line() string {
 	return fmt.Sprintf("%s   %s\nРоутер — %s  •  VPN — %s  •  DNS %d/2  •  HTTPS %d/2", r.At.Local().Format("02.01.2006 15:04:05"), labels[r.kind()], signal(r.Gateway, "отвечает", "нет ответа"), signal(r.VPN, "есть признаки", "не выявлен"), r.DNS, r.Web)
 }
-func probe(parent context.Context, r Reading) Reading {
-	client := http.Client{Timeout: 5 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	for _, host := range []string{"example.com", "www.apple.com"} {
+func probe(parent context.Context, r Reading, hosts []string) Reading {
+	client := probeClient()
+	for _, host := range hosts {
 		ctx, cancel := context.WithTimeout(parent, 4*time.Second)
 		ips, err := net.DefaultResolver.LookupHost(ctx, host)
 		cancel()
@@ -170,4 +170,11 @@ func appendHistory(dir string, r Reading, restart bool) (string, error) {
 		lines = append(lines, v.summary())
 	}
 	return strings.Join(lines, "\n\n"), nil
+}
+
+func probeClient() *http.Client {
+	tr := http.DefaultTransport.(*http.Transport).Clone()
+	tr.DisableKeepAlives = true
+	tr.ForceAttemptHTTP2 = false
+	return &http.Client{Transport: tr, Timeout: 5 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 }

@@ -14,7 +14,7 @@ import (
 var ui = syscall.NewLazyDLL("user32.dll")
 
 func wide(s string) *uint16 { p, _ := syscall.UTF16PtrFromString(s); return p }
-func window() {
+func window(hosts []string) {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 	lock, _, err := syscall.NewLazyDLL("kernel32.dll").NewProc("CreateMutexW").Call(0, 0, uintptr(unsafe.Pointer(wide("Local\\PulseInternetBetaMonitor"))))
@@ -42,9 +42,14 @@ func window() {
 	done := make(chan struct{})
 	updates := make(chan string, 1)
 	dir := filepath.Join(os.Getenv("LOCALAPPDATA"), "PulseInternetBeta")
+	removeTray := installTray(win, dir)
+	defer removeTray()
+	changes := make(chan struct{}, 1)
+	unsubscribe := watchChanges(changes)
+	defer unsubscribe()
 	go func() {
 		defer close(done)
-		monitor(ctx, time.Minute, 32*time.Second, func(c context.Context) Reading { return probe(c, local(c)) }, func(r Reading, restart bool) {
+		monitorChanges(ctx, time.Minute, 32*time.Second, func(c context.Context) Reading { return probe(c, local(c), hosts) }, func(r Reading, restart bool) {
 			text, e := appendHistory(dir, r, restart)
 			if e != nil {
 				text = r.line() + "\nИстория не сохранена."
@@ -53,7 +58,7 @@ func window() {
 			case updates <- text:
 			case <-ctx.Done():
 			}
-		})
+		}, changes)
 	}()
 	var msg struct {
 		Window  uintptr
@@ -79,7 +84,7 @@ func window() {
 		if msg.ID == 0x113 {
 			select {
 			case result := <-updates:
-				text := "Наблюдение · 60 с после каждого замера. Для остановки закройте окно.\r\nПоследние события сверху · Ctrl+A и Ctrl+C для копирования.\r\n\r\n" + strings.ReplaceAll(result, "\n", "\r\n") + "\r\n\r\nРоутер может блокировать ping. VPN виден не всегда."
+				text := "Наблюдение · 15–60 с, при смене сети раньше. Для остановки закройте окно.\r\nПоследние события сверху · Ctrl+A и Ctrl+C для копирования.\r\n\r\n" + strings.ReplaceAll(result, "\n", "\r\n") + "\r\n\r\nРоутер может блокировать ping. VPN виден не всегда."
 				ui.NewProc("SetWindowTextW").Call(edit, uintptr(unsafe.Pointer(wide(text))))
 			default:
 			}

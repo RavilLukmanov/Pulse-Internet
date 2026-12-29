@@ -43,3 +43,10 @@ func TestLoop(t *testing.T) {
 		t.Fatal(starts)
 	}
 }
+func TestBackoff(t *testing.T) {
+	for i, w := range []time.Duration{60, 15, 30, 60, 60} {
+		if delay(time.Minute, i) != w*time.Second {
+			t.Fatal(i)
+		}
+	}
+}

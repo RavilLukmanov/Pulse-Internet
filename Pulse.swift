@@ -1,106 +1,6 @@
 import SwiftUI
+import Network
 import UniformTypeIdentifiers
-
-func run(_ path: String, _ args: [String]) -> (Int32, String) {
-    let p = Process(), pipe = Pipe()
-    p.executableURL = URL(fileURLWithPath: path)
-    p.arguments = args
-    p.standardOutput = pipe
-    p.standardError = FileHandle.nullDevice
-    do { try p.run() } catch { return (-1, "") }
-    let data = pipe.fileHandleForReading.readDataToEndOfFile()
-    p.waitUntilExit()
-    return (p.terminationStatus, String(decoding: data, as: UTF8.self))
-}
-
-func route(_ host: String) -> [String:String] {
-    let out = run("/sbin/route", ["-n","get",host]).1
-    var fields = [String:String]()
-    for line in out.components(separatedBy: "\n") {
-        let pair = line.components(separatedBy: ": ")
-        if pair.count == 2 { fields[pair[0].trimmingCharacters(in: .whitespaces)] = pair[1] }
-    }
-    return fields
-}
-
-func gateway(_ fields: [String:String]) -> Bool? {
-    guard let iface = fields["interface"], iface.hasPrefix("en"),
-          let ip = fields["gateway"], inet_addr(ip) != INADDR_NONE else { return nil }
-    let n = UInt32(bigEndian: inet_addr(ip))
-    guard n >> 24 == 10 || n >> 20 == 0xac1 || n >> 16 == 0xc0a8,
-          route(ip)["interface"] == iface else { return nil }
-    switch run("/sbin/ping", ["-n","-c","1","-W","1000",ip]).0 {
-    case 0: return true
-    case 2: return false
-    default: return nil
-    }
-}
-
-func tunnel(_ name: String) -> Bool {
-    name.range(of: #"^(utun|tun|tap|ppp|ipsec)[0-9]+$"#, options: .regularExpression) != nil
-}
-
-enum State: String {
-    case ok = "Оба сайта доступны"
-    case partial = "Доступен один из двух сайтов"
-    case local = "Возможен сбой Wi-Fi или роутера"
-    case dns = "Не удалось получить адреса сайтов"
-    case vpn = "Возможен сбой VPN"
-    case wan = "Возможен сбой у провайдера"
-    case unknown = "Сайты не отвечают"
-    var advice: String {
-        switch self {
-        case .ok: return "Если отдельный сайт не открывается, проверьте его на другом устройстве."
-        case .partial: return "Причина может быть на стороне одного сайта или в фильтрации трафика."
-        case .local: return "Проверьте связь на другом устройстве. Роутер может просто блокировать ping."
-        case .dns: return "Возможны сбой DNS или общий обрыв. Сравните с другим устройством."
-        case .vpn: return "Проверьте статус VPN. Туннель сам по себе не доказывает причину сбоя."
-        case .wan: return "Роутер отвечает. Проверьте индикатор WAN. Фильтрация тоже возможна."
-        case .unknown: return "Нет надёжных данных о роутере. Сравните с другим устройством."
-        }
-    }
-}
-
-struct Reading: Equatable, Codable {
-    let router: Bool?
-    let dns, web: Int
-    let vpn: Bool?
-    var wifi: Bool? = nil
-    var state: State {
-        if web > 0 { return web == 2 ? .ok : .partial }
-        if router == false { return .local }
-        if dns == 0 { return .dns }
-        if vpn == true { return .vpn }
-        return router == true && vpn != nil ? .wan : .unknown
-    }
-    var details: String {
-        let link = router.map { $0 ? "отвечает" : "нет ответа" } ?? "нет данных"
-        let radio = wifi.map { $0 ? "вкл." : "выкл." } ?? "нет данных"
-        return "Wi-Fi · \(radio)    Роутер · \(link)     DNS · \(dns)/2     HTTPS · \(web)/2     VPN · \(vpn.map { $0 ? "есть признаки" : "не выявлен" } ?? "нет данных")"
-    }
-}
-
-func probe() -> Reading {
-    let path = route("default")
-    let local = localPath(path)
-    let router = gateway(local)
-    let (status, services) = run("/usr/sbin/scutil", ["--nc","list"])
-    var vpn = tunnel(path["interface"] ?? "") || services.contains("(Connected)")
-    var dns = 0, web = 0
-    for host in ["example.com","www.apple.com"] {
-        var result: UnsafeMutablePointer<addrinfo>?
-        if getaddrinfo(host, nil, nil, &result) == 0, let first = result {
-            dns += 1
-            defer { freeaddrinfo(first) }
-            var buf = [CChar](repeating: 0, count: Int(NI_MAXHOST))
-            if getnameinfo(first.pointee.ai_addr, first.pointee.ai_addrlen, &buf, socklen_t(buf.count), nil, 0, NI_NUMERICHOST) == 0 {
-                vpn = vpn || tunnel(route(String(cString: buf))["interface"] ?? "")
-            }
-        }
-        if run("/usr/bin/curl", ["-q","-fsSI","--max-time","5","-o","/dev/null","https://" + host]).0 == 0 { web += 1 }
-    }
-    return Reading(router: router, dns: dns, web: web, vpn: vpn || (status == 0 && !path.isEmpty) ? vpn : nil, wifi: wifiStatus(local["interface"]))
-}
 
 let samples = [
     Reading(router: true, dns: 2, web: 2, vpn: false),
@@ -118,36 +18,79 @@ struct Dashboard: View {
     @Stored private var saved = History()
     @Stored private var warning = ""
     @Stored private var first = true
-    @Stored private var due = Date()
+    @Stored private var due: ContinuousClock.Instant?
+    @Stored private var task: Task<Void, Never>?
+    @Stored private var paths: NWPathMonitor?
+    @Stored private var lastPath: NWPath?
+    @Stored private var pending = false
+    @Stored private var changeQueued = false
+    @Stored private var streak = 0
+    @Stored private var regional = false
+    var hosts: [String] { regional ? ["ya.ru","example.com"] : ["example.com","www.apple.com"] }
     @Stored private var unreadable = false
     var rows: [Event] { history.rows }
     @Stored private var active = false
     @Stored private var demo = false
     @Stored private var busy = false
     @Stored private var seconds = 60
+    @Stored private var csv = false
     @Stored private var copied = false
     @Stored private var preview = false
     @Stored private var report = ""
     @Stored private var failed = false
     @Stored private var token = UUID()
-    func check(_ id: UUID) {
-        guard active && token == id else { return }
-        busy = true
-        DispatchQueue.global(qos: .utility).async {
-            let value = probe()
+    func stop() {
+        token = UUID()
+        paths?.cancel()
+        paths = nil
+        task?.cancel()
+        busy = false
+        active = false
+    }
+    func begin() {
+        let id = token
+        lastPath = nil
+        changeQueued = false
+        pending = false
+        streak = 0
+        due = nil
+        let watcher = NWPathMonitor()
+        paths = watcher
+        watcher.pathUpdateHandler = { path in
             DispatchQueue.main.async {
-                busy = false
-                guard active && token == id else { return }
-                let now = Date()
-                history.add(value, now, gap: first || now.timeIntervalSince(due) > 25)
-                first = false
-                due = now + Double(seconds)
-                if !unreadable {
-                    do { try history.save(); warning = "" }
-                    catch { warning = "Не удалось записать историю" }
-                }
-                DispatchQueue.main.asyncAfter(deadline: .now() + .seconds(seconds)) { check(id) }
+                guard active, token == id else { return }
+                defer { lastPath = path }
+                guard let old = lastPath, old != path else { return }
+                if busy { pending = true }
+                else if !changeQueued { changeQueued = true; schedule(id, after: 1) }
             }
+        }
+        watcher.start(queue: .main)
+        schedule(id, after: 0)
+    }
+    func schedule(_ id: UUID, after delay: Int) {
+        task?.cancel()
+        task = Task { @MainActor in
+            if delay > 0 { try? await Task.sleep(for: .seconds(delay), clock: .continuous) }
+            guard !Task.isCancelled, active, token == id else { return }
+            changeQueued = false
+            busy = true
+            let started = ContinuousClock.now
+            let gap = first || missed(started, due)
+            let value = await probe(hosts)
+            guard !Task.isCancelled, active, token == id else { return }
+            busy = false
+            history.add(value, Date(), gap: gap)
+            first = false
+            if !unreadable {
+                do { try history.save(); warning = "" }
+                catch { warning = "Не удалось записать историю" }
+            }
+            streak = value.web == 2 ? 0 : min(4, streak + 1)
+            let wait = pending ? 1 : cadence(seconds, streak)
+            pending = false
+            due = ContinuousClock.now + .seconds(wait)
+            schedule(id, after: wait)
         }
     }
     var body: some View {
@@ -169,18 +112,19 @@ struct Dashboard: View {
                 }
                 if let value = rows.first?.value { Text(value.details).font(.callout.bold()) }
             }.frame(maxWidth: .infinity, alignment: .leading).padding(18).background(Color.teal.opacity(0.12), in: RoundedRectangle(cornerRadius: 14))
-            Text("Скорость не измеряется. example.com и www.apple.com видят адрес выхода. На Mac остаются до 200 событий без адресов и названий сетей.").foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            Text("Скорость не измеряется. \(hosts.joined(separator: " и ")) видят адрес выхода. На Mac остаются до 200 событий без адресов и названий сетей.").foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             HStack {
                 Button(active ? "Пауза" : "Начать") {
                     active.toggle()
                     token = UUID()
                     first = true
                     if demo { history = saved; demo = false }
-                    if active { check(token) }
+                    if active { begin() } else { stop() }
                 }.buttonStyle(.borderedProminent).disabled(busy && !active)
+                Picker("Сайты", selection: $regional) { Text("Мир").tag(false); Text("РФ + мир").tag(true) }.labelsHidden().disabled(active)
                 Picker("Интервал", selection: $seconds) {
                     ForEach([30,60,300], id: \.self) { Text("\($0) с").tag($0) }
-                }.frame(width: 160)
+                }.frame(width: 140)
                 if !active && !busy {
                     Button(demo ? "Выйти из демо" : "Демо") {
                         if demo {
@@ -196,6 +140,7 @@ struct Dashboard: View {
                 }
                 Spacer()
                 Button("Отчёт…") {
+                    csv = false
                     copied = false
                     report = (demo ? "ДЕМО" : "Pulse Internet") + " • последние события · оценка приблизительная\n" + history.evidence
                     preview = true
@@ -225,23 +170,43 @@ struct Dashboard: View {
             do { history = try History.load(); saved = history }
             catch { unreadable = true; warning = "История недоступна. Новые замеры только в памяти." }
         }
-        .onDisappear { active = false; token = UUID() }
+        .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.willSleepNotification)) { _ in
+            if active {
+                task?.cancel()
+                busy = false
+                first = true
+                paths?.cancel()
+                token = UUID()
+            }
+        }
+        .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didWakeNotification)) { _ in
+            if active {
+                task?.cancel()
+                paths?.cancel()
+                token = UUID()
+                first = true
+                begin()
+            }
+        }
+        .onDisappear { stop() }
         .sheet(isPresented: $preview) {
             VStack(alignment: .leading) {
                 Text("Проверьте время и выводы перед сохранением").font(.headline)
-                ScrollView { Text(report).textSelection(.enabled) }
+                Toggle("CSV за все сохранённые дни (UTC)", isOn: $csv)
+                    .onChange(of: csv) { _ in copied = false }
+                ScrollView { Text(csv ? history.csv : report).textSelection(.enabled) }
                 HStack {
                     Button(copied ? "Скопировано" : "Скопировать") {
                         NSPasteboard.general.clearContents()
-                        copied = NSPasteboard.general.setString(report, forType: .string)
+                        copied = NSPasteboard.general.setString(csv ? history.csv : report, forType: .string)
                     }
                     Button("Закрыть") { preview = false }
-                    Button("Сохранить TXT…") {
+                    Button(csv ? "Сохранить CSV…" : "Сохранить TXT…") {
                         let panel = NSSavePanel()
-                        panel.allowedContentTypes = [.plainText]
-                        panel.nameFieldStringValue = "Pulse.txt"
+                        panel.allowedContentTypes = csv ? [.commaSeparatedText] : [.plainText]
+                        panel.nameFieldStringValue = csv ? (demo ? "Demo.csv" : "Pulse.csv") : "Pulse.txt"
                         if panel.runModal() == .OK, let url = panel.url {
-                            do { try report.write(to: url, atomically: true, encoding: .utf8); preview = false }
+                            do { try (csv ? history.csv : report).write(to: url, atomically: true, encoding: .utf8); preview = false }
                             catch { failed = true }
                         }
                     }
@@ -254,15 +219,18 @@ struct Dashboard: View {
 @main struct PulseApp: App {
     init() {
         if CommandLine.arguments.contains("--test") {
-            precondition(samples.map(\.state) == [.ok,.local,.dns,.wan,.vpn,.unknown,.partial])
+            precondition(samples.map(\.state) == [.ok,.local,.dns,.wan,.unknown,.unknown,.partial])
             precondition(tunnel("utun2") && !tunnel("en0"))
             if CommandLine.arguments.contains("--isolated") { try! historyTests() }
+            try! verifyCases()
+            timingTests()
+            dailyTests()
             print("Synthetic OK")
             exit(0)
         }
         if CommandLine.arguments.contains("--probe") {
-            print(probe().details)
-            exit(0)
+            Task.detached { print(await probe(["example.com","www.apple.com"]).details); exit(0) }
+            dispatchMain()
         }
     }
     var body: some Scene { Window("Pulse Internet", id: "pulse") { Dashboard() }.defaultSize(width: 560, height: 520) }

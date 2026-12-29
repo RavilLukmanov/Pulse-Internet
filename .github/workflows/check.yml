@@ -11,6 +11,7 @@ jobs:
         with:
           persist-credentials: false
       - run: sh build.sh
+      - run: cmp windows/cases.json "dist/Pulse Internet.app/Contents/Resources/cases.json"
       - run: '"dist/Pulse Internet.app/Contents/MacOS/PulseInternet" --isolated --test'
   windows:
     runs-on: windows-latest
@@ -26,6 +27,6 @@ jobs:
         with:
           go-version: '1.25.x'
           cache: false
-      - run: go test -v ./...
+      - run: go test -count=1 -v ./...
       - run: go vet ./...
       - run: go build -trimpath -buildvcs=false -ldflags="-H windowsgui -s -w" -o Pulse-Windows-x64.exe .
