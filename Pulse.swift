@@ -23,6 +23,7 @@ struct Dashboard: View {
     @Stored private var paths: NWPathMonitor?
     @Stored private var lastPath: NWPath?
     @Stored private var pending = false
+    @Stored private var changeQueued = false
     @Stored private var streak = 0
     @Stored private var regional = false
     var hosts: [String] { regional ? ["ya.ru","example.com"] : ["example.com","www.apple.com"] }
@@ -49,6 +50,7 @@ struct Dashboard: View {
     func begin() {
         let id = token
         lastPath = nil
+        changeQueued = false
         pending = false
         streak = 0
         due = nil
@@ -60,7 +62,7 @@ struct Dashboard: View {
                 defer { lastPath = path }
                 guard let old = lastPath, old != path else { return }
                 if busy { pending = true }
-                else { schedule(id, after: 1) }
+                else if !changeQueued { changeQueued = true; schedule(id, after: 1) }
             }
         }
         watcher.start(queue: .main)
@@ -71,6 +73,7 @@ struct Dashboard: View {
         task = Task { @MainActor in
             if delay > 0 { try? await Task.sleep(for: .seconds(delay), clock: .continuous) }
             guard !Task.isCancelled, active, token == id else { return }
+            changeQueued = false
             busy = true
             let started = ContinuousClock.now
             let gap = first || missed(started, due)
@@ -166,6 +169,24 @@ struct Dashboard: View {
         .onAppear {
             do { history = try History.load(); saved = history }
             catch { unreadable = true; warning = "История недоступна. Новые замеры только в памяти." }
+        }
+        .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.willSleepNotification)) { _ in
+            if active {
+                task?.cancel()
+                busy = false
+                first = true
+                paths?.cancel()
+                token = UUID()
+            }
+        }
+        .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didWakeNotification)) { _ in
+            if active {
+                task?.cancel()
+                paths?.cancel()
+                token = UUID()
+                first = true
+                begin()
+            }
         }
         .onDisappear { stop() }
         .sheet(isPresented: $preview) {
